@@ -1,0 +1,513 @@
+import asyncio
+import subprocess
+import re
+import socket
+import shlex
+from dbus_next.aio import MessageBus
+from dbus_next.service import ServiceInterface, method, dbus_property, Variant
+from dbus_next.errors import DBusError
+from dbus_next.constants import BusType
+from dbus_next.constants import PropertyAccess
+
+# --- Configuration ---
+SERVICE_UUID = "12345678-1234-5678-1234-56789abcdef0"
+SSID_CHAR_UUID = "12345678-1234-5678-1234-56789abcdef1"
+PASS_CHAR_UUID = "12345678-1234-5678-1234-56789abcdef2"
+WIFI_SCAN_CHAR_UUID = "12345678-1234-5678-1234-56789abcdef3"
+WIFI_LIST_CHAR_UUID = "12345678-1234-5678-1234-56789abcdef4"
+IP_ADDR_CHAR_UUID = "12345678-1234-5678-1234-56789abcdef5"
+
+# This is the standard UUID for the "Characteristic User Description"
+USER_DESC_UUID = '00002901-0000-1000-8000-00805f9b34fb'
+
+LOCAL_NAME = "JetsonWiFiConfig"
+wifi_ssid = ""
+wifi_pass = ""
+wifi_list_characteristic = None
+
+# --- NEW: Helper function to get current IP address ---
+def get_ip_address() -> str:
+    """
+    Returns the current IP address of the Jetson device.
+    Uses socket-based approach first, falls back to hostname -I.
+    """
+    # Try socket-based approach (no external network call)
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # Use a public IP to pick an interface, no packets are sent
+        s.connect(('8.8.8.8', 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip:
+            return ip
+    except Exception:
+        pass
+
+    # Fallback to hostname -I (first token)
+    try:
+        result = subprocess.run('hostname -I', shell=True, check=True, capture_output=True, text=True)
+        tokens = result.stdout.strip().split()
+        if tokens:
+            return tokens[0]
+    except Exception:
+        pass
+
+    return 'Unknown'
+
+# --- New Descriptor Class ---
+class Descriptor(ServiceInterface):
+    """
+    A simple D-Bus object for a GATT Descriptor.
+    """
+    def __init__(self, index, char, uuid, value):
+        self.path = f'{char.path}/desc{index}'
+        self.uuid = uuid
+        self.char = char
+        self.value = value.encode()
+        self.flags = ['read']
+        super().__init__('org.bluez.GattDescriptor1')
+
+    @dbus_property(access=PropertyAccess.READ)
+    def UUID(self) -> 's':
+        return self.uuid
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Characteristic(self) -> 'o':
+        return self.char.path
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Value(self) -> 'ay':
+        return self.value
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Flags(self) -> 'as':
+        return self.flags
+
+    @method()
+    def ReadValue(self, options: 'a{sv}') -> 'ay':
+        print(f"Reading descriptor {self.uuid}: {self.value.decode()}", flush=True)
+        return self.value
+
+class BaseCharacteristic(ServiceInterface):
+    """
+    Base class for a GATT characteristic.
+    """
+    def __init__(self, index, uuid, service):
+        self.path = f'/org/bluez/example/service{service.index}/char{index}'
+        self.uuid = uuid
+        self.service = service
+        self.flags = []
+        self.value = b''
+        self.descriptors = []
+        super().__init__('org.bluez.GattCharacteristic1')
+
+    def add_descriptor(self, name):
+        """ Adds a User Description descriptor to this characteristic """
+        index = len(self.descriptors)
+        desc = Descriptor(index, self, USER_DESC_UUID, name)
+        self.descriptors.append(desc)
+        return desc
+
+    @dbus_property(access=PropertyAccess.READ)
+    def UUID(self) -> 's':
+        return self.uuid
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Service(self) -> 'o':
+        return self.service.path
+
+    @dbus_property()
+    def Value(self) -> 'ay':
+        return self.value
+    @Value.setter
+    def Value(self, val: 'ay'):
+        self.value = bytes(val)
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Flags(self) -> 'as':
+        return self.flags
+
+    @method()
+    def ReadValue(self, options: 'a{sv}') -> 'ay':
+        print(f'Characteristic {self.uuid} Read: {self.value.decode()}', flush=True)
+        return self.value
+
+    @method()
+    def WriteValue(self, value: 'ay', options: 'a{sv}'):
+        print(f"--- WriteValue CALLED for characteristic {self.uuid} ---", flush=True)
+        self.value = bytes(value)
+        print(f'Characteristic {self.uuid} Written: {self.value.decode()}', flush=True)
+        self.on_write()
+
+    def on_write(self):
+        pass
+
+# --- Characteristic Classes ---
+class SSIDCharacteristic(BaseCharacteristic):
+    def on_write(self):
+        global wifi_ssid
+        wifi_ssid = self.value.decode()
+        print(f"SSID received: {wifi_ssid}", flush=True)
+
+class PasswordCharacteristic(BaseCharacteristic):
+    def on_write(self):
+        global wifi_pass
+        wifi_pass = self.value.decode()
+        print(f"Password received: ******", flush=True)
+        print("Scheduling WiFi connection in background...", flush=True)
+        asyncio.create_task(connect_to_wifi_async())
+
+class ScanCharacteristic(BaseCharacteristic):
+    def on_write(self):
+        if self.value.decode() == "1":
+            print("WiFi scan triggered by client.", flush=True)
+            asyncio.create_task(scan_wifi_networks())
+        else:
+            print(f"Scan trigger ignored (value was not '1'): {self.value.decode()}", flush=True)
+
+class WiFiListCharacteristic(BaseCharacteristic):
+    def __init__(self, index, uuid, service):
+        super().__init__(index, uuid, service)
+        self.flags = ['read']
+        self.value = b"Scanning on boot..."
+
+# --- NEW: IP Address Characteristic ---
+class IPAddressCharacteristic(BaseCharacteristic):
+    def __init__(self, index, uuid, service):
+        super().__init__(index, uuid, service)
+        self.flags = ['read']
+        # Initialize with current IP
+        self.value = get_ip_address().encode()
+        # Add human-readable descriptor
+        self.add_descriptor('Jetson IP Address (Read-Only)')
+
+    @method()
+    def ReadValue(self, options: 'a{sv}') -> 'ay':
+        # Refresh IP on every read to ensure latest value
+        ip = get_ip_address()
+        self.value = ip.encode()
+        print(f'Characteristic {self.uuid} Read (IP: {ip})', flush=True)
+        return self.value
+
+# --- WiFiService (Updated to include IP characteristic) ---
+class WiFiService(ServiceInterface):
+    """ The main GATT service that holds all our characteristics. """
+    def __init__(self, index):
+        global wifi_list_characteristic
+        self.path = f'/org/bluez/example/service{index}'
+        self.index = index
+        self.primary = True
+        self.uuid = SERVICE_UUID
+        super().__init__('org.bluez.GattService1')
+
+        # Create characteristics
+        self.ssid_char = SSIDCharacteristic(0, SSID_CHAR_UUID, self)
+        self.pass_char = PasswordCharacteristic(1, PASS_CHAR_UUID, self)
+        self.scan_char = ScanCharacteristic(2, WIFI_SCAN_CHAR_UUID, self)
+        self.list_char = WiFiListCharacteristic(3, WIFI_LIST_CHAR_UUID, self)
+        self.ip_char = IPAddressCharacteristic(4, IP_ADDR_CHAR_UUID, self)  # NEW
+
+        wifi_list_characteristic = self.list_char
+        self.characteristics = [self.ssid_char, self.pass_char, self.scan_char, self.list_char, self.ip_char]
+
+        # Add Human-Readable Names (descriptors)
+        self.descriptors = [
+            self.ssid_char.add_descriptor("SSID to Join"),
+            self.pass_char.add_descriptor("Password"),
+            self.scan_char.add_descriptor("Trigger WiFi Scan (Write 1)"),
+            self.list_char.add_descriptor("WiFi Network List (Read-Only)"),
+            # IP char adds its own descriptor in __init__
+        ]
+
+    @dbus_property(access=PropertyAccess.READ)
+    def UUID(self) -> 's':
+        return self.uuid
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Primary(self) -> 'b':
+        return self.primary
+
+# --- Application class for proper GATT registration ---
+class Application(ServiceInterface):
+    """
+    Application interface needed for BlueZ to properly expose GATT services
+    """
+    def __init__(self, path):
+        self.path = path
+        self.services = []
+        super().__init__('org.freedesktop.DBus.ObjectManager')
+
+    def add_service(self, service):
+        self.services.append(service)
+
+    @method()
+    def GetManagedObjects(self) -> 'a{oa{sa{sv}}}':
+        """
+        This method is required by BlueZ to discover all GATT objects
+        """
+        response = {}
+
+        # Add services
+        for service in self.services:
+            response[service.path] = {
+                'org.bluez.GattService1': {
+                    'UUID': Variant('s', service.uuid),
+                    'Primary': Variant('b', service.primary),
+                }
+            }
+
+            # Add characteristics
+            for char in service.characteristics:
+                response[char.path] = {
+                    'org.bluez.GattCharacteristic1': {
+                        'UUID': Variant('s', char.uuid),
+                        'Service': Variant('o', char.service.path),
+                        'Flags': Variant('as', char.flags),
+                    }
+                }
+
+                # Add descriptors
+                for desc in char.descriptors:
+                    response[desc.path] = {
+                        'org.bluez.GattDescriptor1': {
+                            'UUID': Variant('s', desc.uuid),
+                            'Characteristic': Variant('o', desc.char.path),
+                            'Flags': Variant('as', desc.flags),
+                        }
+                    }
+
+        return response
+
+# --- connect_to_wifi (async) ---
+async def connect_to_wifi_async():
+    """Connect to WiFi using nmcli without blocking the BLE event loop."""
+    global wifi_ssid, wifi_pass, wifi_list_characteristic
+
+    if not wifi_ssid or not wifi_pass:
+        print("SSID or Password is not set. Cannot connect.", flush=True)
+        return
+
+    ssid = wifi_ssid
+    password = wifi_pass
+
+    # Provide immediate feedback to any connected client reading the list characteristic
+    if wifi_list_characteristic is not None:
+        wifi_list_characteristic.value = b"Connecting to WiFi..."
+
+    print(f"Attempting to connect to WiFi network: {ssid}", flush=True)
+    print("Delaying WiFi connection to let the BLE client finish its workflow...", flush=True)
+
+    # Give the central (phone) time to gracefully finish BLE operations/disconnect
+    await asyncio.sleep(3)
+
+    command = f"nmcli device wifi connect {shlex.quote(ssid)} password {shlex.quote(password)}"
+
+    try:
+        process = await asyncio.create_subprocess_shell(
+            command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+        stdout, stderr = await process.communicate()
+        stdout_text = stdout.decode().strip()
+        stderr_text = stderr.decode().strip()
+
+        if process.returncode == 0:
+            print("Successfully connected to WiFi!", flush=True)
+            if stdout_text:
+                print(stdout_text, flush=True)
+            if wifi_list_characteristic is not None:
+                wifi_list_characteristic.value = f"Connected to {ssid}".encode()
+        else:
+            print("Failed to connect to WiFi.", flush=True)
+            if stderr_text:
+                print(f"Error: {stderr_text}", flush=True)
+            if wifi_list_characteristic is not None:
+                err_line = stderr_text.splitlines()[0] if stderr_text else "Connection failed."
+                wifi_list_characteristic.value = f"Error: {err_line}".encode()
+
+    except Exception as e:
+        print(f"Unexpected error while connecting to WiFi: {e}", flush=True)
+        if wifi_list_characteristic is not None:
+            wifi_list_characteristic.value = f"Error: {e}".encode()
+    finally:
+        print("Clearing stored credentials.", flush=True)
+        wifi_ssid = ""
+        wifi_pass = ""
+
+# --- scan_wifi_networks ---
+async def scan_wifi_networks():
+    """ Runs nmcli to get a list of WiFi networks and updates the characteristic. """
+    global wifi_list_characteristic
+    if not wifi_list_characteristic:
+        return
+
+    print("Scanning for WiFi networks...", flush=True)
+    try:
+        # Update the characteristic to show scanning is in progress
+        wifi_list_characteristic.value = b"Scanning..."
+
+        # Command to list available WiFi networks and rescan if needed
+        command = "nmcli device wifi list --rescan yes"
+
+        proc = await asyncio.create_subprocess_shell(
+            command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE)
+
+        stdout, stderr = await proc.communicate()
+
+        if proc.returncode != 0:
+            print(f"nmcli scan failed: {stderr.decode()}", flush=True)
+            wifi_list_characteristic.value = b"Error: Scan failed."
+            return
+
+        # Parse the output
+        lines = stdout.decode().strip().split('\n')
+        ssids = set() # Use a set to store unique SSIDs
+
+        if len(lines) <= 1:
+            print("No WiFi networks found.", flush=True)
+            wifi_list_characteristic.value = b"No networks found."
+            return
+
+        # Skip the header line (lines[0])
+        for line in lines[1:]:
+            # Match BSSID (col 2) first, then capture the SSID (col 3)
+            match = re.search(r'\s+([\S]+)\s+([\S\s]+?)\s{2,}', line)
+            if match:
+                # We want the SECOND capture group (the SSID), not the first (the BSSID)
+                ssid = match.group(2).strip()
+                if ssid and ssid != '--':
+                    ssids.add(ssid)
+
+        if not ssids:
+            print("No WiFi networks found.", flush=True)
+            wifi_list_characteristic.value = b"No networks found."
+        else:
+            print(f"Found networks: {ssids}", flush=True)
+            # Join SSIDs with a newline character for easy parsing on the client
+            ssid_string = "\n".join(sorted(list(ssids)))
+            wifi_list_characteristic.value = ssid_string.encode()
+
+    except Exception as e:
+        print(f"An error occurred during WiFi scan: {e}", flush=True)
+        wifi_list_characteristic.value = b"Error: Exception occurred."
+
+# --- main (Updated to monitor connections and keep advertising active) ---
+async def main():
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    adapter_path = '/org/bluez/hci0'
+    adapter_obj = bus.get_proxy_object('org.bluez', adapter_path, await bus.introspect('org.bluez', adapter_path))
+    adapter_props = adapter_obj.get_interface('org.freedesktop.DBus.Properties')
+    adapter_gatt_manager = adapter_obj.get_interface('org.bluez.GattManager1')
+    le_advertising_manager = adapter_obj.get_interface('org.bluez.LEAdvertisingManager1')
+
+    APP_PATH = '/org/bluez/example'
+
+    # Create Application interface
+    app = Application(APP_PATH)
+    bus.export(APP_PATH, app)
+
+    # Create service
+    service = WiFiService(0)
+    app.add_service(service)
+    bus.export(service.path, service)
+
+    # Export all characteristics and set flags
+    for char in service.characteristics:
+        if isinstance(char, (SSIDCharacteristic, PasswordCharacteristic, ScanCharacteristic)):
+            # Add both write flags for compatibility
+            char.flags = ['write', 'write-without-response']
+        elif isinstance(char, WiFiListCharacteristic):
+            char.flags = ['read']
+        elif isinstance(char, IPAddressCharacteristic):  # NEW
+            char.flags = ['read']
+        bus.export(char.path, char)
+
+    # Export all descriptors
+    for desc in service.descriptors:
+        bus.export(desc.path, desc)
+
+    class BLEAdvertisement(ServiceInterface):
+        def __init__(self, index):
+            self.path = f'{APP_PATH}/advertisement{index}'
+            super().__init__('org.bluez.LEAdvertisement1')
+            self.type = 'peripheral'
+            self.service_uuids = [SERVICE_UUID]
+            self.local_name = LOCAL_NAME
+
+        @dbus_property(access=PropertyAccess.READ)
+        def Type(self) -> 's': return self.type
+        @dbus_property(access=PropertyAccess.READ)
+        def ServiceUUIDs(self) -> 'as': return self.service_uuids
+        @dbus_property(access=PropertyAccess.READ)
+        def LocalName(self) -> 's': return self.local_name
+
+    adv = BLEAdvertisement(0)
+    bus.export(adv.path, adv)
+
+    # Function to ensure advertising is active
+    async def ensure_advertising():
+        """Continuously monitor and restart advertising if it stops"""
+        while True:
+            try:
+                # Check if advertising is active by trying to get advertisement properties
+                try:
+                    # If we can't register (because it's already registered), that's fine
+                    await le_advertising_manager.call_register_advertisement(adv.path, {})
+                    print(f"[Re]started advertising as '{LOCAL_NAME}'", flush=True)
+                except DBusError as e:
+                    # Already registered is expected and good
+                    if 'Already Exists' in str(e) or 'org.bluez.Error.AlreadyExists' in str(e):
+                        pass  # Advertising is active, all good
+                    else:
+                        print(f"Advertising check error: {e}", flush=True)
+
+                # Check every 5 seconds (low overhead)
+                await asyncio.sleep(5)
+
+            except Exception as e:
+                print(f"Error in advertising monitor: {e}", flush=True)
+                await asyncio.sleep(5)
+
+    try:
+        await adapter_gatt_manager.call_register_application(APP_PATH, {})
+        print("GATT application registered", flush=True)
+
+        # Set adapter properties for better discoverability
+        await adapter_props.call_set('org.bluez.Adapter1', 'Alias', Variant('s', LOCAL_NAME))
+        await adapter_props.call_set('org.bluez.Adapter1', 'Discoverable', Variant('b', True))
+        await adapter_props.call_set('org.bluez.Adapter1', 'DiscoverableTimeout', Variant('u', 0))  # Always discoverable
+
+        # Initial advertising registration
+        await le_advertising_manager.call_register_advertisement(adv.path, {})
+        print(f"Advertising as '{LOCAL_NAME}' with Service UUID {SERVICE_UUID}", flush=True)
+        print("Advertising is set to ALWAYS ON with low resource usage", flush=True)
+
+        # Start the advertising monitor task (runs in background with minimal overhead)
+        asyncio.create_task(ensure_advertising())
+
+        print("Performing initial WiFi scan on startup...", flush=True)
+        asyncio.create_task(scan_wifi_networks())
+
+        await asyncio.Event().wait()
+    finally:
+        print("\nUnregistering advertisement and application...", flush=True)
+        try:
+            await le_advertising_manager.call_unregister_advertisement(adv.path)
+        except DBusError:
+            pass
+        try:
+            await adapter_gatt_manager.call_unregister_application(APP_PATH)
+        except DBusError:
+            pass
+        bus.disconnect()
+        print("Shutdown complete.", flush=True)
+
+if __name__ == '__main__':
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\nShutting down...", flush=True)
