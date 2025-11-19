@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../models/ble_constants.dart';
@@ -104,11 +105,31 @@ class _ScanScreenState extends State<ScanScreen> {
       }
     } catch (e) {
       print('Scan exception: $e');
+
+      // Friendly handling for Bluetooth-off PlatformException
+      final errorText = e.toString().toLowerCase();
+      String friendlyMessage = 'Error: $e';
+
+      if (e is PlatformException ||
+          errorText.contains('bluetooth must be turned on') ||
+          errorText.contains('bluetooth is off') ||
+          errorText.contains('bluetooth off')) {
+        friendlyMessage = 'Please turn on bluetooth for scanning.';
+      }
+
       if (mounted) {
         setState(() {
           _isScanning = false;
-          _statusMessage = 'Error: $e';
+          _statusMessage = friendlyMessage;
         });
+
+        // Show an unobtrusive SnackBar with instructions
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(friendlyMessage),
+            backgroundColor: Colors.orange,
+          ),
+        );
       }
     }
   }
