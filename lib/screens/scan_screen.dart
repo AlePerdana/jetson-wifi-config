@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../models/ble_constants.dart';
+import '../helpers/database_helper.dart';
 import 'wifi_config_screen.dart';
 
 class ScanScreen extends StatefulWidget {
@@ -22,11 +24,22 @@ class _ScanScreenState extends State<ScanScreen> {
   
   // Keep track of previously connected Jetson devices
   final Map<String, ScanResult> _knownDevices = {};
+  List<Map<String, dynamic>> _savedDevices = [];
 
   @override
   void initState() {
     super.initState();
+    _refreshSavedDevices();
     _checkPermissions();
+  }
+
+  Future<void> _refreshSavedDevices() async {
+    final devices = await DatabaseHelper.instance.getSavedDevices();
+    if (mounted) {
+      setState(() {
+        _savedDevices = devices;
+      });
+    }
   }
 
   Future<void> _checkPermissions() async {
@@ -48,22 +61,25 @@ class _ScanScreenState extends State<ScanScreen> {
     await _scanSubscription?.cancel();
     _scanSubscription = null;
 
+    try {
+      await FlutterBluePlus.stopScan();
+    } catch (e) {
+      print('Stop scan error ignored: $e');
+    }
+
+    await Future.delayed(const Duration(milliseconds: 500));
+
     setState(() {
       _isScanning = true;
       _statusMessage = 'Scanning for devices...';
     });
 
     try {
-      // Stop any ongoing scan first
-      await FlutterBluePlus.stopScan();
-      
-      // Small delay to ensure previous scan is fully stopped
-      await Future.delayed(Duration(milliseconds: 500));
-
-      // Start scanning with explicit timeout
       await FlutterBluePlus.startScan(
         timeout: Duration(seconds: 15),
         androidUsesFineLocation: true,
+        // Try LowPower if Balanced fails on this device
+        // androidScanMode: AndroidScanMode.lowLatency,
       );
 
       // Listen to scan results and update UI in real-time
@@ -105,9 +121,41 @@ class _ScanScreenState extends State<ScanScreen> {
       }
     } catch (e) {
       print('Scan exception: $e');
+      final errorText = e.toString().toLowerCase();
+
+      // 4. CATCH ERROR CODE 2 SPECIFICALLY
+      if (errorText.contains('scan_failed_application_registration_failed') ||
+          errorText.contains('android-code: 2')) {
+        print('Bluetooth Stack Error Detected. Attempting recovery...');
+
+        if (mounted) {
+          setState(() {
+            _isScanning = false;
+            _statusMessage = 'Bluetooth system error. Resetting adapter...';
+          });
+        }
+
+        if (Platform.isAndroid) {
+          try {
+            await FlutterBluePlus.turnOff();
+          } catch (toggleError) {
+            print('Turn off failed: $toggleError');
+          }
+          await Future.delayed(const Duration(seconds: 1));
+          try {
+            await FlutterBluePlus.turnOn();
+          } catch (toggleError) {
+            print('Turn on failed: $toggleError');
+          }
+          await Future.delayed(const Duration(seconds: 1));
+
+          // Retry scan once recursively
+          await _startScan();
+          return;
+        }
+      }
 
       // Friendly handling for Bluetooth-off PlatformException
-      final errorText = e.toString().toLowerCase();
       String friendlyMessage = 'Error: $e';
 
       if (e is PlatformException ||
@@ -180,6 +228,9 @@ class _ScanScreenState extends State<ScanScreen> {
         _statusMessage = 'Connected! Discovering services...';
       });
 
+      await DatabaseHelper.instance.insertDevice(device);
+      await _refreshSavedDevices();
+
       // Close connecting dialog
       Navigator.pop(context);
 
@@ -251,6 +302,13 @@ class _ScanScreenState extends State<ScanScreen> {
     }
   }
 
+  Future<void> _forgetDevice(String remoteId) async {
+    await DatabaseHelper.instance.removeDevice(remoteId);
+    await _refreshSavedDevices();
+    _knownDevices.remove(remoteId);
+    _updateScanResults();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -286,91 +344,120 @@ class _ScanScreenState extends State<ScanScreen> {
           ),
           Divider(),
           Expanded(
-            child: _scanResults.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.bluetooth_searching, size: 64, color: Colors.grey),
-                        SizedBox(height: 16),
-                        Text(
-                          'No devices found',
-                          style: TextStyle(color: Colors.grey, fontSize: 16),
-                        ),
-                        SizedBox(height: 8),
-                        Text(
-                          'Tap "Scan for Devices" to start',
-                          style: TextStyle(color: Colors.grey[400], fontSize: 14),
-                        ),
-                      ],
-                    ),
-                  )
-                : ListView.builder(
-                    itemCount: _scanResults.length,
-                    itemBuilder: (context, index) {
-                      final result = _scanResults[index];
-                      final device = result.device;
-                      final deviceName = device.platformName.isEmpty
-                          ? 'Unknown Device'
-                          : device.platformName;
-                      
-                      // Highlight Jetson device
-                      final isJetson = deviceName == BleConstants.deviceName;
-                      
-                      // Check if this is a known (previously connected) device
-                      final isKnownDevice = _knownDevices.containsKey(device.remoteId.toString());
-
-                      return Card(
-                        margin: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                        color: isJetson ? Colors.blue[50] : null,
-                        child: ListTile(
-                          leading: Icon(
-                            isKnownDevice ? Icons.bluetooth_connected : Icons.bluetooth,
-                            color: isJetson ? Colors.blue : Colors.grey,
-                            size: 32,
-                          ),
-                          title: Text(
-                            deviceName,
-                            style: TextStyle(
-                              fontWeight: isJetson ? FontWeight.bold : FontWeight.normal,
-                              fontSize: 16,
-                            ),
-                          ),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              SizedBox(height: 4),
-                              Text(
-                                device.remoteId.toString(),
-                                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-                              ),
-                              SizedBox(height: 2),
-                              Text(
-                                'Signal: ${result.rssi} dBm${isKnownDevice ? ' • Known device' : ''}',
-                                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-                              ),
-                            ],
-                          ),
-                          trailing: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              if (isJetson)
-                                Chip(
-                                  label: Text('Jetson', style: TextStyle(fontSize: 12)),
-                                  backgroundColor: Colors.blue,
-                                  labelStyle: TextStyle(color: Colors.white),
-                                ),
-                              SizedBox(height: 4),
-                            ],
-                          ),
-                          onTap: () => _connectToDevice(device),
-                        ),
-                      );
-                    },
-                  ),
+            child: _buildDeviceList(),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildDeviceList() {
+    final savedIds = _savedDevices.map((d) => d['id'] as String).toSet();
+    final discovered = _scanResults.where((result) {
+      return !savedIds.contains(result.device.remoteId.toString());
+    }).toList();
+
+    if (_savedDevices.isEmpty && discovered.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.bluetooth_searching, size: 64, color: Colors.grey),
+            SizedBox(height: 16),
+            Text(
+              'No devices found',
+              style: TextStyle(color: Colors.grey, fontSize: 16),
+            ),
+            SizedBox(height: 8),
+            Text(
+              'Tap "Scan for Devices" to start',
+              style: TextStyle(color: Colors.grey[400], fontSize: 14),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ListView(
+      children: [
+        if (_savedDevices.isNotEmpty) ...[
+          Padding(
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Text('SAVED DEVICES', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+          ),
+          ..._savedDevices.map((deviceMap) {
+            final id = deviceMap['id'] as String;
+            final name = deviceMap['name'] as String;
+            return Card(
+              margin: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: ListTile(
+                leading: Icon(Icons.bluetooth_connected, color: Colors.blue),
+                title: Text(name, style: TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(id, style: TextStyle(fontSize: 12)),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: Icon(Icons.close, color: Colors.red),
+                      onPressed: () => _forgetDevice(id),
+                    ),
+                    IconButton(
+                      icon: Icon(Icons.arrow_forward_ios, color: Colors.blue),
+                      onPressed: () {
+                        final device = BluetoothDevice.fromId(id);
+                        _connectToDevice(device);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+          if (discovered.isNotEmpty) Divider(),
+        ],
+        if (discovered.isNotEmpty) ...[
+          Padding(
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Text('DISCOVERED DEVICES', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+          ),
+          ...discovered.map((result) {
+            final device = result.device;
+            final deviceName = device.platformName.isEmpty ? 'Unknown Device' : device.platformName;
+            final isJetson = deviceName == BleConstants.deviceName;
+            return Card(
+              margin: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              color: isJetson ? Colors.blue[50] : null,
+              child: ListTile(
+                leading: Icon(Icons.bluetooth, color: isJetson ? Colors.blue : Colors.grey),
+                title: Text(
+                  deviceName,
+                  style: TextStyle(
+                    fontWeight: isJetson ? FontWeight.bold : FontWeight.normal,
+                    fontSize: 16,
+                  ),
+                ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(height: 4),
+                    Text(device.remoteId.toString(), style: TextStyle(fontSize: 12, color: Colors.grey[600])),
+                    SizedBox(height: 2),
+                    Text('Signal: ${result.rssi} dBm', style: TextStyle(fontSize: 12, color: Colors.grey[600])),
+                  ],
+                ),
+                trailing: isJetson
+                    ? Chip(
+                        label: Text('Jetson', style: TextStyle(fontSize: 12)),
+                        backgroundColor: Colors.blue,
+                        labelStyle: TextStyle(color: Colors.white),
+                      )
+                    : null,
+                onTap: () => _connectToDevice(device),
+              ),
+            );
+          }),
+        ],
+      ],
     );
   }
 

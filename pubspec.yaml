@@ -11,6 +11,9 @@ dependencies:
     sdk: flutter
   flutter_blue_plus: ^1.31.15
   permission_handler: ^11.3.1
+  # Add these for local database storage
+  sqflite: ^2.3.0
+  path: ^1.8.3
 
 dev_dependencies:
   flutter_test:

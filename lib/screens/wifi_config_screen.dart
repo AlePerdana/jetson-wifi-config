@@ -193,6 +193,30 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
     }
   }
 
+  bool _isValidIp(String ip) {
+    final normalized = ip.trim();
+    return normalized.isNotEmpty &&
+        normalized.toLowerCase() != 'unknown' &&
+        normalized.contains('.') &&
+        normalized.split('.').length == 4;
+  }
+
+  Future<void> _copyJetsonIp() async {
+    if (!_isValidIp(_jetsonIpAddress)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Jetson IP not available to copy yet')),
+      );
+      return;
+    }
+
+    await Clipboard.setData(ClipboardData(text: _jetsonIpAddress));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Jetson IP copied: $_jetsonIpAddress')),
+    );
+  }
+
   Future<void> _scanForWifi() async {
     if (_wifiScanChar == null || _wifiListChar == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -308,85 +332,136 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
       _statusMessage = 'Sending credentials to Jetson...';
     });
 
+    String dialogMessage = 'Connecting to $ssid...';
+    StateSetter? dialogSetState;
+    bool dialogClosed = false;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setState) {
+            dialogSetState ??= setState;
+            return AlertDialog(
+              title: Row(
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Text('Connecting to $ssid'),
+                  ),
+                ],
+              ),
+              content: Text(dialogMessage),
+            );
+          },
+        );
+      },
+    );
+
     try {
-      // Check characteristic properties
-      print('SSID Char properties: ${_ssidChar!.properties}');
-      print('Pass Char properties: ${_passChar!.properties}');
-      
-      // Write SSID first
-      print('Writing SSID: $ssid');
       if (_ssidChar!.properties.writeWithoutResponse) {
         await _ssidChar!.write(utf8.encode(ssid), withoutResponse: true);
       } else {
         await _ssidChar!.write(utf8.encode(ssid), withoutResponse: false);
       }
       await Future.delayed(Duration(milliseconds: 500));
-      
-      // Write password (this triggers connection on Jetson)
-      print('Writing password');
+
       if (_passChar!.properties.writeWithoutResponse) {
         await _passChar!.write(utf8.encode(password), withoutResponse: true);
       } else {
         await _passChar!.write(utf8.encode(password), withoutResponse: false);
       }
-      
-      setState(() {
-        _isConnecting = false;
-        _statusMessage = 'Credentials sent! Jetson is connecting...';
-      });
 
-      // Show success dialog
-      showDialog(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Row(
-            children: [
-              Icon(Icons.check_circle, color: Colors.green),
-              SizedBox(width: 8),
-              Text('Success'),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('WiFi credentials sent to Jetson device.'),
-              SizedBox(height: 12),
-              Text(
-                'Network: $ssid',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              SizedBox(height: 12),
-              Text(
-                'The Jetson will now attempt to connect to this network.',
-                style: TextStyle(fontSize: 14, color: Colors.grey[600]),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(context); // Close dialog only, stay on config screen
-              },
-              child: Text('Close'),
-            ),
-          ],
-        ),
-      );
+      final canCheckIp = _ipAddressChar != null && _ipAddressChar!.properties.read;
+      if (!canCheckIp) {
+        dialogSetState?.call(() {
+          dialogMessage = 'Credentials sent, please check IP status manually.';
+        });
+        await Future.delayed(Duration(seconds: 1));
+        if (!dialogClosed) {
+          Navigator.pop(context);
+          dialogClosed = true;
+        }
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Credentials sent, please check IP status manually.')),
+        );
+        setState(() {
+          _statusMessage = 'Credentials sent. Check IP status manually.';
+        });
+        await _handleRefresh();
+        return;
+      }
+
+      bool connected = false;
+      String connectedIp = '';
+      for (int attempt = 0; attempt < 15; attempt++) {
+        await Future.delayed(Duration(seconds: 2));
+        await _readJetsonIp();
+        dialogSetState?.call(() {
+          dialogMessage = 'Waiting for IP... (${attempt + 1}/15)';
+        });
+
+        if (_isValidIp(_jetsonIpAddress)) {
+          connected = true;
+          connectedIp = _jetsonIpAddress;
+          dialogSetState?.call(() {
+            dialogMessage = 'Connected! IP: $connectedIp';
+          });
+          await Future.delayed(Duration(seconds: 1));
+          break;
+        }
+      }
+
+      if (!connected) {
+        dialogSetState?.call(() {
+          dialogMessage = 'Connection Timed Out';
+        });
+        await Future.delayed(Duration(seconds: 1));
+      }
+
+      if (!dialogClosed) {
+        Navigator.pop(context);
+        dialogClosed = true;
+      }
+
+      if (connected) {
+        setState(() {
+          _statusMessage = 'Connected! IP: $connectedIp';
+        });
+      } else {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Connection timed out. Please check IP manually.')),
+        );
+        setState(() {
+          _statusMessage = 'Connection timed out. Please refresh IP.';
+        });
+      }
+
+      await _handleRefresh();
     } catch (e) {
+      if (!dialogClosed) {
+        Navigator.pop(context);
+        dialogClosed = true;
+      }
       setState(() {
-        _isConnecting = false;
         _statusMessage = 'Error: $e';
       });
-      
-      print('Error connecting to WiFi: $e');
-      
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to send credentials: $e'),
           backgroundColor: Colors.red,
         ),
       );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isConnecting = false;
+        });
+      }
     }
   }
 
@@ -424,46 +499,40 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
               child: ListView(
                 physics: AlwaysScrollableScrollPhysics(),
                 children: [
-                  // Connection status banner
-                  Container(
-                    padding: EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: Colors.blue[50],
-                      border: Border(
-                        bottom: BorderSide(color: Colors.blue[200]!, width: 1),
+                  Card(
+                    margin: EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    color: _isValidIp(_jetsonIpAddress) ? Colors.green[50] : Colors.orange[50],
+                    child: ListTile(
+                      leading: Icon(
+                        _isValidIp(_jetsonIpAddress) ? Icons.wifi : Icons.wifi_off,
+                        color: _isValidIp(_jetsonIpAddress) ? Colors.green[700] : Colors.orange[700],
+                        size: 28,
+                      ),
+                      title: Text('Current Connection', style: TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(height: 4),
+                          Text('Device: ${widget.device.platformName}'),
+                          Text('ID: ${widget.device.remoteId}'),
+                          Text('IP: ${_isValidIp(_jetsonIpAddress) ? _jetsonIpAddress : 'Unknown'}'),
+                        ],
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: Icon(Icons.copy, color: Colors.grey[700]),
+                            onPressed: _copyJetsonIp,
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.refresh, color: Colors.grey[700]),
+                            onPressed: _readJetsonIp,
+                          ),
+                        ],
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.bluetooth_connected, color: Colors.blue, size: 28),
-                        SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Connected to ${widget.device.platformName}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
-                                ),
-                              ),
-                              SizedBox(height: 4),
-                              Text(
-                                widget.device.remoteId.toString(),
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.grey[600],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
-
-                  // Scan button and status
                   Padding(
                     padding: EdgeInsets.all(16),
                     child: Column(
@@ -476,45 +545,6 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
                             minimumSize: Size(double.infinity, 52),
                             backgroundColor: Colors.blue,
                             foregroundColor: Colors.white,
-                          ),
-                        ),
-                        SizedBox(height: 8),
-                        // Always-visible Jetson IP Address button
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            if (_ipAddressChar == null) {
-                              if (!mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Jetson IP characteristic not found on device')),
-                              );
-                              return;
-                            }
-                            // Try to read the latest IP from BLE first
-                            await _readJetsonIp();
-
-                            if (_jetsonIpAddress.isNotEmpty && _jetsonIpAddress.toLowerCase() != 'unknown') {
-                              await Clipboard.setData(ClipboardData(text: _jetsonIpAddress));
-                              if (!mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Jetson IP copied: $_jetsonIpAddress')),
-                              );
-                            } else {
-                              if (!mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Jetson IP not available yet')),
-                              );
-                            }
-                          },
-                          icon: Icon(Icons.public),
-                          label: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              'Jetson IP: ${_jetsonIpAddress.isEmpty ? 'Unknown' : _jetsonIpAddress}',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: Size(double.infinity, 48),
                           ),
                         ),
                         SizedBox(height: 12),
