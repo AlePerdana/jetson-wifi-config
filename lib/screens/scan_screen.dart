@@ -15,7 +15,7 @@ class ScanScreen extends StatefulWidget {
   State<ScanScreen> createState() => _ScanScreenState();
 }
 
-class _ScanScreenState extends State<ScanScreen> {
+class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
   List<ScanResult> _scanResults = [];
   bool _isScanning = false;
   String _statusMessage = '';
@@ -29,8 +29,10 @@ class _ScanScreenState extends State<ScanScreen> {
   @override
   void initState() {
     super.initState();
-    _refreshSavedDevices();
+    // Register lifecycle observer to handle app exit/disconnects
+    WidgetsBinding.instance.addObserver(this);
     _checkPermissions();
+    _refreshSavedDevices();
   }
 
   Future<void> _refreshSavedDevices() async {
@@ -463,9 +465,24 @@ class _ScanScreenState extends State<ScanScreen> {
 
   @override
   void dispose() {
+    // Remove lifecycle observer
+    WidgetsBinding.instance.removeObserver(this);
+
     _scanSubscription?.cancel();
     FlutterBluePlus.stopScan();
     _connectedDevice?.disconnect();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // When the app is being killed/detached, attempt a clean disconnect
+    if (state == AppLifecycleState.detached) {
+      try {
+        _connectedDevice?.disconnect();
+      } catch (e) {
+        print('Error disconnecting on detach: $e');
+      }
+    }
   }
 }

@@ -481,6 +481,17 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
       appBar: AppBar(
         title: Text('WiFi Configuration'),
         elevation: 2,
+        actions: [
+          IconButton(
+            icon: Icon(Icons.link_off),
+            tooltip: 'Disconnect',
+            onPressed: () {
+              // This pops the screen, triggering the .then() block in ScanScreen
+              // which handles the actual Bluetooth disconnection.
+              Navigator.of(context).pop();
+            },
+          ),
+        ],
       ),
       body: _isDiscovering
           ? Center(
