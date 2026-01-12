@@ -8,7 +8,7 @@ import '../widgets/password_dialog.dart';
 class WifiConfigScreen extends StatefulWidget {
   final BluetoothDevice device;
 
-  const WifiConfigScreen({Key? key, required this.device}) : super(key: key);
+  const WifiConfigScreen({super.key, required this.device});
 
   @override
   State<WifiConfigScreen> createState() => _WifiConfigScreenState();
@@ -42,7 +42,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
       });
 
       // Add a small delay to ensure connection is stable
-      await Future.delayed(Duration(milliseconds: 500));
+      await Future.delayed(const Duration(milliseconds: 500));
 
       List<BluetoothService> services = await widget.device.discoverServices();
       setState(() {
@@ -205,7 +205,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
     if (!_isValidIp(_jetsonIpAddress)) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Jetson IP not available to copy yet')),
+        const SnackBar(content: Text('Jetson IP not available to copy yet')),
       );
       return;
     }
@@ -220,7 +220,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
   Future<void> _scanForWifi() async {
     if (_wifiScanChar == null || _wifiListChar == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Characteristics not ready')),
+        const SnackBar(content: Text('Characteristics not ready')),
       );
       return;
     }
@@ -252,11 +252,11 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
       });
       
       // Wait for scan to complete (Jetson takes time to scan)
-      await Future.delayed(Duration(seconds: 3));
+      await Future.delayed(const Duration(seconds: 3));
       
       // Poll for results every 2 seconds up to 15 seconds
       for (int i = 0; i < 6; i++) {
-        await Future.delayed(Duration(seconds: 2));
+        await Future.delayed(const Duration(seconds: 2));
         
         List<int> value = await _wifiListChar!.read();
         String wifiListStr = utf8.decode(value);
@@ -322,7 +322,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
   Future<void> _connectToWifi(String ssid, String password) async {
     if (_ssidChar == null || _passChar == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Characteristics not ready')),
+        const SnackBar(content: Text('Characteristics not ready')),
       );
       return;
     }
@@ -346,8 +346,8 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
             return AlertDialog(
               title: Row(
                 children: [
-                  CircularProgressIndicator(),
-                  SizedBox(width: 12),
+                  const CircularProgressIndicator(),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Text('Connecting to $ssid'),
                   ),
@@ -366,7 +366,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
       } else {
         await _ssidChar!.write(utf8.encode(ssid), withoutResponse: false);
       }
-      await Future.delayed(Duration(milliseconds: 500));
+      await Future.delayed(const Duration(milliseconds: 500));
 
       if (_passChar!.properties.writeWithoutResponse) {
         await _passChar!.write(utf8.encode(password), withoutResponse: true);
@@ -379,14 +379,14 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
         dialogSetState?.call(() {
           dialogMessage = 'Credentials sent, please check IP status manually.';
         });
-        await Future.delayed(Duration(seconds: 1));
+        await Future.delayed(const Duration(seconds: 1));
         if (!dialogClosed) {
           Navigator.pop(context);
           dialogClosed = true;
         }
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Credentials sent, please check IP status manually.')),
+          const SnackBar(content: Text('Credentials sent, please check IP status manually.')),
         );
         setState(() {
           _statusMessage = 'Credentials sent. Check IP status manually.';
@@ -398,7 +398,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
       bool connected = false;
       String connectedIp = '';
       for (int attempt = 0; attempt < 15; attempt++) {
-        await Future.delayed(Duration(seconds: 2));
+        await Future.delayed(const Duration(seconds: 2));
         await _readJetsonIp();
         dialogSetState?.call(() {
           dialogMessage = 'Waiting for IP... (${attempt + 1}/15)';
@@ -410,7 +410,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
           dialogSetState?.call(() {
             dialogMessage = 'Connected! IP: $connectedIp';
           });
-          await Future.delayed(Duration(seconds: 1));
+          await Future.delayed(const Duration(seconds: 1));
           break;
         }
       }
@@ -419,7 +419,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
         dialogSetState?.call(() {
           dialogMessage = 'Connection Timed Out';
         });
-        await Future.delayed(Duration(seconds: 1));
+        await Future.delayed(const Duration(seconds: 1));
       }
 
       if (!dialogClosed) {
@@ -434,7 +434,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
       } else {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Connection timed out. Please check IP manually.')),
+          const SnackBar(content: Text('Connection timed out. Please check IP manually.')),
         );
         setState(() {
           _statusMessage = 'Connection timed out. Please refresh IP.';
@@ -479,11 +479,11 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('WiFi Configuration'),
+        title: const Text('WiFi Configuration'),
         elevation: 2,
         actions: [
           IconButton(
-            icon: Icon(Icons.link_off),
+            icon: const Icon(Icons.link_off),
             tooltip: 'Disconnect',
             onPressed: () {
               // This pops the screen, triggering the .then() block in ScanScreen
@@ -498,8 +498,8 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
+                  const CircularProgressIndicator(),
+                  const SizedBox(height: 16),
                   Text(_statusMessage),
                 ],
               ),
@@ -508,10 +508,10 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
               onRefresh: _handleRefresh,
               color: Colors.blue,
               child: ListView(
-                physics: AlwaysScrollableScrollPhysics(),
+                physics: const AlwaysScrollableScrollPhysics(),
                 children: [
                   Card(
-                    margin: EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    margin: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                     color: _isValidIp(_jetsonIpAddress) ? Colors.green[50] : Colors.orange[50],
                     child: ListTile(
                       leading: Icon(
@@ -519,11 +519,11 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
                         color: _isValidIp(_jetsonIpAddress) ? Colors.green[700] : Colors.orange[700],
                         size: 28,
                       ),
-                      title: Text('Current Connection', style: TextStyle(fontWeight: FontWeight.bold)),
+                      title: const Text('Current Connection', style: TextStyle(fontWeight: FontWeight.bold)),
                       subtitle: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          SizedBox(height: 4),
+                          const SizedBox(height: 4),
                           Text('Device: ${widget.device.platformName}'),
                           Text('ID: ${widget.device.remoteId}'),
                           Text('IP: ${_isValidIp(_jetsonIpAddress) ? _jetsonIpAddress : 'Unknown'}'),
@@ -545,7 +545,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
                     ),
                   ),
                   Padding(
-                    padding: EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(16),
                     child: Column(
                       children: [
                         ElevatedButton.icon(
@@ -553,14 +553,14 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
                           icon: Icon(_isScanning ? Icons.hourglass_empty : Icons.wifi_find),
                           label: Text(_isScanning ? 'Scanning...' : 'Get WiFi Networks'),
                           style: ElevatedButton.styleFrom(
-                            minimumSize: Size(double.infinity, 52),
+                            minimumSize: const Size(double.infinity, 52),
                             backgroundColor: Colors.blue,
                             foregroundColor: Colors.white,
                           ),
                         ),
-                        SizedBox(height: 12),
+                        const SizedBox(height: 12),
                         Container(
-                          padding: EdgeInsets.all(12),
+                          padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
                             color: Colors.grey[100],
                             borderRadius: BorderRadius.circular(8),
@@ -572,7 +572,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
                                 size: 20,
                                 color: _isScanning ? Colors.orange : Colors.grey[600],
                               ),
-                              SizedBox(width: 8),
+                              const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
                                   _statusMessage,
@@ -589,12 +589,12 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
                     ),
                   ),
 
-                  Divider(height: 1),
+                  const Divider(height: 1),
 
                   // WiFi networks list / empty state
                   if (_wifiNetworks.isEmpty)
                     Padding(
-                      padding: EdgeInsets.symmetric(vertical: 48),
+                      padding: const EdgeInsets.symmetric(vertical: 48),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
@@ -603,7 +603,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
                             size: 64,
                             color: Colors.grey[400],
                           ),
-                          SizedBox(height: 16),
+                          const SizedBox(height: 16),
                           Text(
                             'No WiFi networks',
                             style: TextStyle(
@@ -612,7 +612,7 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
                               fontWeight: FontWeight.w500,
                             ),
                           ),
-                          SizedBox(height: 8),
+                          const SizedBox(height: 8),
                           Text(
                             'Pull down or tap "Get WiFi Networks" to scan',
                             style: TextStyle(
@@ -626,25 +626,25 @@ class _WifiConfigScreenState extends State<WifiConfigScreen> {
                   else
                     ListView.builder(
                       shrinkWrap: true,
-                      physics: NeverScrollableScrollPhysics(),
+                      physics: const NeverScrollableScrollPhysics(),
                       itemCount: _wifiNetworks.length,
                       itemBuilder: (context, index) {
                         final ssid = _wifiNetworks[index];
                         return Card(
-                          margin: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                           elevation: 1,
                           child: ListTile(
                             leading: Container(
-                              padding: EdgeInsets.all(8),
+                              padding: const EdgeInsets.all(8),
                               decoration: BoxDecoration(
                                 color: Colors.blue[50],
                                 borderRadius: BorderRadius.circular(8),
                               ),
-                              child: Icon(Icons.wifi, color: Colors.blue, size: 24),
+                              child: const Icon(Icons.wifi, color: Colors.blue, size: 24),
                             ),
                             title: Text(
                               ssid,
-                              style: TextStyle(
+                              style: const TextStyle(
                                 fontWeight: FontWeight.w500,
                                 fontSize: 16,
                               ),

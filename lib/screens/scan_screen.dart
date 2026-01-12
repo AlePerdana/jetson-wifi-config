@@ -9,7 +9,7 @@ import '../helpers/database_helper.dart';
 import 'wifi_config_screen.dart';
 
 class ScanScreen extends StatefulWidget {
-  const ScanScreen({Key? key}) : super(key: key);
+  const ScanScreen({super.key});
 
   @override
   State<ScanScreen> createState() => _ScanScreenState();
@@ -78,7 +78,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
 
     try {
       await FlutterBluePlus.startScan(
-        timeout: Duration(seconds: 15),
+        timeout: const Duration(seconds: 15),
         androidUsesFineLocation: true,
         // Try LowPower if Balanced fails on this device
         // androidScanMode: AndroidScanMode.lowLatency,
@@ -108,7 +108,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
       );
 
       // Wait for scan to complete
-      await Future.delayed(Duration(seconds: 15));
+      await Future.delayed(const Duration(seconds: 15));
       
       // Stop scanning
       await FlutterBluePlus.stopScan();
@@ -212,7 +212,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
       showDialog(
         context: context,
         barrierDismissible: false,
-        builder: (context) => AlertDialog(
+        builder: (context) => const AlertDialog(
           content: Row(
             children: [
               CircularProgressIndicator(),
@@ -223,7 +223,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
         ),
       );
 
-      await device.connect(timeout: Duration(seconds: 15), autoConnect: false);
+      await device.connect(timeout: const Duration(seconds: 15), autoConnect: false);
       
       setState(() {
         _connectedDevice = device;
@@ -315,13 +315,13 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('Jetson Wifi Config'),
+        title: const Text('Jetson Wifi Config'),
         elevation: 2,
       ),
       body: Column(
         children: [
           Padding(
-            padding: EdgeInsets.all(16),
+            padding: const EdgeInsets.all(16),
             child: Column(
               children: [
                 ElevatedButton.icon(
@@ -329,10 +329,10 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
                   icon: Icon(_isScanning ? Icons.hourglass_empty : Icons.search),
                   label: Text(_isScanning ? 'Scanning...' : 'Scan for Devices'),
                   style: ElevatedButton.styleFrom(
-                    minimumSize: Size(double.infinity, 48),
+                    minimumSize: const Size(double.infinity, 48),
                   ),
                 ),
-                SizedBox(height: 12),
+                const SizedBox(height: 12),
                 Text(
                   _statusMessage,
                   style: TextStyle(
@@ -344,7 +344,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
-          Divider(),
+          const Divider(),
           Expanded(
             child: _buildDeviceList(),
           ),
@@ -364,13 +364,13 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.bluetooth_searching, size: 64, color: Colors.grey),
-            SizedBox(height: 16),
-            Text(
+            const Icon(Icons.bluetooth_searching, size: 64, color: Colors.grey),
+            const SizedBox(height: 16),
+            const Text(
               'No devices found',
               style: TextStyle(color: Colors.grey, fontSize: 16),
             ),
-            SizedBox(height: 8),
+            const SizedBox(height: 8),
             Text(
               'Tap "Scan for Devices" to start',
               style: TextStyle(color: Colors.grey[400], fontSize: 14),
@@ -383,7 +383,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
     return ListView(
       children: [
         if (_savedDevices.isNotEmpty) ...[
-          Padding(
+          const Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Text('SAVED DEVICES', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
           ),
@@ -391,20 +391,20 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
             final id = deviceMap['id'] as String;
             final name = deviceMap['name'] as String;
             return Card(
-              margin: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: ListTile(
-                leading: Icon(Icons.bluetooth_connected, color: Colors.blue),
-                title: Text(name, style: TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(id, style: TextStyle(fontSize: 12)),
+                leading: const Icon(Icons.bluetooth_connected, color: Colors.blue),
+                title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(id, style: const TextStyle(fontSize: 12)),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      icon: Icon(Icons.close, color: Colors.red),
+                      icon: const Icon(Icons.close, color: Colors.red),
                       onPressed: () => _forgetDevice(id),
                     ),
                     IconButton(
-                      icon: Icon(Icons.arrow_forward_ios, color: Colors.blue),
+                      icon: const Icon(Icons.arrow_forward_ios, color: Colors.blue),
                       onPressed: () {
                         final device = BluetoothDevice.fromId(id);
                         _connectToDevice(device);
@@ -415,10 +415,10 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
               ),
             );
           }),
-          if (discovered.isNotEmpty) Divider(),
+          if (discovered.isNotEmpty) const Divider(),
         ],
         if (discovered.isNotEmpty) ...[
-          Padding(
+          const Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Text('DISCOVERED DEVICES', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
           ),
@@ -427,7 +427,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
             final deviceName = device.platformName.isEmpty ? 'Unknown Device' : device.platformName;
             final isJetson = deviceName == BleConstants.deviceName;
             return Card(
-              margin: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               color: isJetson ? Colors.blue[50] : null,
               child: ListTile(
                 leading: Icon(Icons.bluetooth, color: isJetson ? Colors.blue : Colors.grey),
@@ -441,14 +441,14 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
                 subtitle: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SizedBox(height: 4),
+                    const SizedBox(height: 4),
                     Text(device.remoteId.toString(), style: TextStyle(fontSize: 12, color: Colors.grey[600])),
-                    SizedBox(height: 2),
+                    const SizedBox(height: 2),
                     Text('Signal: ${result.rssi} dBm', style: TextStyle(fontSize: 12, color: Colors.grey[600])),
                   ],
                 ),
                 trailing: isJetson
-                    ? Chip(
+                    ? const Chip(
                         label: Text('Jetson', style: TextStyle(fontSize: 12)),
                         backgroundColor: Colors.blue,
                         labelStyle: TextStyle(color: Colors.white),
